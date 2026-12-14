@@ -58,7 +58,7 @@ final class SyncMonitor {
         guard BuildFeatures.hasICloudSync else {
             return "iCloud sync isn't included in this version. Your library is stored on this device only."
         }
-        switch accountStatus {
+        return switch accountStatus {
         case .available: "Signed in to iCloud"
         case .noAccount: "Not signed in to iCloud. Your library stays on this device until you sign in."
         case .restricted: "iCloud is restricted on this device (for example by Screen Time or a device profile)."
