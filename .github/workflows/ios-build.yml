@@ -73,6 +73,7 @@ jobs:
           pick = next((d for d in phones if d["name"] == "iPhone 17 Pro"), None) or next((d for d in phones if "iPhone 17" in d["name"]), None) or phones[-1]
           print(pick["udid"])')
           echo "Simulator: $UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl status_bar "$UDID" override --time 9:41 --batteryState charged --batteryLevel 100 --cellularBars 4 --wifiBars 3 || true
@@ -106,6 +107,15 @@ jobs:
           tail -n 80 shots/app-log.txt 2>/dev/null || echo "(no app log)"
           echo "--- screenshots taken"
           ls -la shots/*.png 2>/dev/null || echo "(none)"
+
+      - name: Unit tests
+        if: always() && steps.shots.outputs.udid != ''
+        run: |
+          set -o pipefail
+          xcodebuild -project Typo.xcodeproj -scheme Typo -configuration Debug \
+            -destination "id=${{ steps.shots.outputs.udid }}" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO test 2>&1 | tee test.log | grep -E "error: |✘|✔ Test run|Test run with|TEST (SUCCEEDED|FAILED)|\*\* TEST" || true
+          grep -q "TEST SUCCEEDED" test.log
 
       - name: Publish screenshots to a branch
         if: always()
