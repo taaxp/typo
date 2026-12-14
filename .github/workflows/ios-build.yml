@@ -114,7 +114,7 @@ jobs:
           set -o pipefail
           xcodebuild -project Typo.xcodeproj -scheme Typo -configuration Debug \
             -destination "id=${{ steps.shots.outputs.udid }}" -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO test 2>&1 | tee test.log | grep -E "error: |✘|✔ Test run|Test run with|TEST (SUCCEEDED|FAILED)|\*\* TEST" || true
+            CODE_SIGNING_ALLOWED=NO test 2>&1 | tee test.log | grep -E "DIAG|error: |✘|✔ Test run|Test run with|TEST (SUCCEEDED|FAILED)|\*\* TEST" || true
           grep -q "TEST SUCCEEDED" test.log
 
       - name: Publish screenshots to a branch
