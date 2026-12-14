@@ -43,7 +43,7 @@ struct BarcodeTests {
         let message = QRPayload.wifi(WiFiNetwork(ssid: "Guest", password: "p;a:s,s"))
         let matrix = try CodeGenerator.matrix(for: message, symbology: .qr, correction: style.correction)
         let image = try #require(CodeExporter.cgImage(matrix: matrix, symbology: .qr, style: style))
-        #expect(await ScanCheck.verify(image, expecting: message) == .scans)
+        #expect(await QRReadback.scans(image, expecting: message))
     }
 
     @MainActor
@@ -53,6 +53,6 @@ struct BarcodeTests {
         #expect(style.correction == .high)
         let matrix = try CodeGenerator.matrix(for: "https://example.com/menu", symbology: .qr, correction: style.correction)
         let image = try #require(CodeExporter.cgImage(matrix: matrix, symbology: .qr, style: style))
-        #expect(await ScanCheck.verify(image, expecting: "https://example.com/menu") == .scans)
+        #expect(await QRReadback.scans(image, expecting: "https://example.com/menu"))
     }
 }
