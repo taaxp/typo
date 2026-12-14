@@ -61,21 +61,32 @@ final class SaveAssistant {
         defer { running = false }
         while !queue.isEmpty {
             let id = queue.removeFirst()
-            guard let item = container.mainContext.model(for: id) as? TypoItem, !item.assistantDone else { continue }
-            await process(item, context: container.mainContext)
-            item.assistantDone = true
-            try? container.mainContext.save()
+            let context = container.mainContext
+            // A fetch, not model(for:), which can hand back a model for a row that no longer exists.
+            // Look the item up again; process() re-checks by uuid, which skips deleted rows.
+            guard let item: TypoItem = context.registeredModel(for: id) ?? (context.model(for: id) as? TypoItem),
+                  !item.isDeleted, item.modelContext != nil, !item.assistantDone else { continue }
+            let uuid = item.uuid
+            await process(uuid, context: context)
+            // The item may have been deleted while the assistant worked on it.
+            guard let live = TypoLibrary(context: context).liveItem(uuid) else { continue }
+            live.assistantDone = true
+            try? context.save()
         }
     }
 
-    private func process(_ item: TypoItem, context: ModelContext) async {
+    private func process(_ uuid: UUID, context: ModelContext) async {
+        let library = TypoLibrary(context: context)
+        guard let item = library.liveItem(uuid) else { return }
         if item.kind == .photo, let data = item.payload {
-            item.recognisedText = await Self.recogniseText(in: data)
-            if let payload = await ScanCheck.payloads(in: data).first {
-                foundCode = (payload, QRPayload.parse(payload))
-            }
+            let text = await Self.recogniseText(in: data)
+            guard let afterText = library.liveItem(uuid) else { return }
+            afterText.recognisedText = text
+            let payload = await ScanCheck.payloads(in: data).first
+            guard library.liveItem(uuid) != nil else { return }
+            if let payload { foundCode = (payload, QRPayload.parse(payload)) }
         }
-        await suggest(for: item, context: context)
+        await suggest(for: uuid, context: context)
     }
 
     // MARK: Vision
@@ -89,9 +100,9 @@ final class SaveAssistant {
 
     // MARK: Apple Intelligence
 
-    private func suggest(for item: TypoItem, context: ModelContext) async {
+    private func suggest(for uuid: UUID, context: ModelContext) async {
         #if canImport(FoundationModels)
-        guard TextPolisher.isAvailable else { return }
+        guard TextPolisher.isAvailable, let item = TypoLibrary(context: context).liveItem(uuid) else { return }
         let content: String
         switch item.kind {
         case .text: content = item.text
@@ -116,22 +127,25 @@ final class SaveAssistant {
             """
         guard let response = try? await session.respond(to: prompt, generating: SaveSuggestion.self) else { return }
         let s = response.content
+        // The item may have been deleted while the model was thinking.
+        guard let live = TypoLibrary(context: context).liveItem(uuid) else { return }
 
         // Keep only names that really exist (the model may invent some).
         let validTags = s.tags.compactMap { t in tagNames.first { $0.caseInsensitiveCompare(t) == .orderedSame } }
-        let existing = Set((item.tags ?? []).map(\.name))
+        let existing = Set((live.tags ?? []).map(\.name))
         let newTags = Array(Set(validTags).subtracting(existing).prefix(3))
-        item.suggestedTagNames = newTags.joined(separator: "\n")
-        item.suggestedCollectionName = collectionNames.first { $0.caseInsensitiveCompare(s.collection) == .orderedSame } ?? ""
-        if !item.hasCustomTitle, item.title.isEmpty, item.kind == .text, !s.title.isEmpty { item.title = s.title }
-        if trimmed.count > 400, !s.summary.isEmpty { item.summary = s.summary }
+        live.suggestedTagNames = newTags.joined(separator: "\n")
+        live.suggestedCollectionName = collectionNames.first { $0.caseInsensitiveCompare(s.collection) == .orderedSame } ?? ""
+        if !live.hasCustomTitle, live.title.isEmpty, live.kind == .text, !s.title.isEmpty { live.title = s.title }
+        if trimmed.count > 400, !s.summary.isEmpty { live.summary = s.summary }
 
-        if AppGroup.defaults.bool(forKey: Self.autoApplyKey) { accept(item, context: context) }
+        if AppGroup.defaults.bool(forKey: Self.autoApplyKey) { accept(live, context: context) }
         #endif
     }
 
     /// Applies the suggested tags and collection.
     func accept(_ item: TypoItem, context: ModelContext) {
+        guard !item.isDeleted, item.modelContext != nil else { return }
         let library = TypoLibrary(context: context)
         let tags = item.suggestedTags.compactMap { library.tag(named: $0, create: false) }
         item.tags = Array(Set((item.tags ?? []) + tags))
@@ -144,6 +158,7 @@ final class SaveAssistant {
     }
 
     func dismiss(_ item: TypoItem) {
+        guard !item.isDeleted, item.modelContext != nil else { return }
         item.suggestedTagNames = ""
         item.suggestedCollectionName = ""
     }

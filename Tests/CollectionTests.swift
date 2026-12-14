@@ -45,4 +45,14 @@ struct CollectionTests {
         #expect(c.count == 0)
         #expect(try context.fetch(FetchDescriptor<TypoItem>()).count == 1)
     }
+
+    @Test func emojiAndTypedIconsDrawAsText() throws {
+        _ = try makeContext()
+        for glyph in ["❤️", "☀️", "✈️", "😀", "A", "7"] {
+            #expect(TypoCollection(name: "Test", icon: glyph).iconIsEmoji, "\(glyph)")
+        }
+        for symbol in ["square.stack.3d.up.fill", "airplane", "music.note"] {
+            #expect(!TypoCollection(name: "Test", icon: symbol).iconIsEmoji, "\(symbol)")
+        }
+    }
 }

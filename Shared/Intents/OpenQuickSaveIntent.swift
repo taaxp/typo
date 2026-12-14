@@ -16,6 +16,10 @@ struct OpenQuickSaveIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         AppGroup.defaults.set(AppRoute.quickSave.rawValue, forKey: AppGroup.Key.pendingRoute)
+        // Same as `.typoPendingOpen` (TypoEntities.swift), spelt out because the widgets
+        // extension compiles this file without that one. Lets the app pick the route
+        // up straight away when it is already in the foreground.
+        NotificationCenter.default.post(name: Notification.Name("TypoPendingOpen"), object: nil)
         return .result()
     }
 }

@@ -69,7 +69,8 @@ enum Ingest {
     }
 
     /// Classifies whatever an `NSItemProvider` offers (share sheet, drag and drop, paste).
-    /// Prefers the richest representation: GIF > image > file > URL > text.
+    /// Prefers the richest representation: GIF > image > URL > file > text, except that
+    /// rich text with a plain-text version is saved as text.
     static func drafts(from providers: [NSItemProvider]) async -> [IngestDraft] {
         var out: [IngestDraft] = []
         for provider in providers {
@@ -95,19 +96,33 @@ enum Ingest {
            let url = try? await loadURL(provider), !url.isFileURL {
             return draft(fromURL: url)
         }
+        // Rich text copied from Safari, Notes, Mail or Pages (web archive, RTF(D), HTML)
+        // comes with a plain-text version: save that as a snippet, not the container as a
+        // file. Real files (PDF, audio, video, archives, file URLs) stay files.
+        if types.contains(where: { $0.conforms(to: .plainText) }),
+           !types.contains(where: { type in realFileTypes.contains { type.conforms(to: $0) } }),
+           let draft = try? await textDraft(provider) {
+            return draft
+        }
         // Any other file-like content.
         if let fileType = types.first(where: { $0.conforms(to: .data) && !$0.conforms(to: .text) })
             ?? types.first(where: { $0.conforms(to: .content) && !$0.conforms(to: .plainText) }) {
             let (data, filename) = try await loadFile(provider, fileType)
             return try draft(fromData: data, type: fileType, filename: filename ?? name)
         }
-        if types.contains(where: { $0.conforms(to: .text) }) {
-            let data = try await loadData(provider, .plainText)
-            if let string = String(data: data, encoding: .utf8), let draft = draft(fromText: string) {
-                return draft
-            }
+        if types.contains(where: { $0.conforms(to: .text) }), let draft = try await textDraft(provider) {
+            return draft
         }
         throw IngestError.nothingUsable
+    }
+
+    /// Types that are always kept as files, even when a plain-text version is offered.
+    private static let realFileTypes: [UTType] = [.pdf, .audiovisualContent, .archive, .fileURL]
+
+    private static func textDraft(_ provider: NSItemProvider) async throws -> IngestDraft? {
+        let data = try await loadData(provider, .plainText)
+        guard let string = String(data: data, encoding: .utf8) else { return nil }
+        return draft(fromText: string)
     }
 
     // MARK: Image from a direct URL

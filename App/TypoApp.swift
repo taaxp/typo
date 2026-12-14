@@ -39,6 +39,10 @@ final class AppModel {
     /// An item opened from Spotlight or Siri.
     var focusedItem: TypoItem?
     var toast: String?
+    /// Set by "Add Member Card…" so the Codes screen opens straight into a new member card.
+    var startNewMemberCard = false
+    /// Set by "Add Bank Card…" so the Vault opens straight into adding a card.
+    var startNewBankCard = false
 
     let sync = SyncMonitor()
     let assistant = SaveAssistant()
@@ -127,7 +131,18 @@ struct RootView: View {
                 await refresh()
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .active { Task { await refresh() } }
+                // The vault's relock timer runs here, not in VaultView, so it applies
+                // whichever screen was showing when the app left the foreground.
+                switch phase {
+                case .background:
+                    model.vaultLock.didEnterBackground()
+                case .active:
+                    model.vaultLock.didBecomeActive()
+                    if !model.vaultLock.isUnlocked { model.vault.forget() }
+                    Task { await refresh() }
+                default:
+                    break
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .typoInboxChanged)) { _ in
                 Task { await refresh() }
@@ -174,27 +189,29 @@ struct RootView: View {
         let imported = library.importInbox()
         if imported > 0 { model.show("Saved \(imported) from Share") }
         library.ageOutRecents()
-        if let raw = AppGroup.defaults.string(forKey: AppGroup.Key.pendingRoute) {
-            AppGroup.defaults.removeObject(forKey: AppGroup.Key.pendingRoute)
-            model.open(AppRoute(rawValue: raw))
-        }
         handlePendingOpen()
-        if let raw = AppGroup.defaults.string(forKey: AppGroup.Key.pendingCodeID), let id = UUID(uuidString: raw) {
-            AppGroup.defaults.removeObject(forKey: AppGroup.Key.pendingCodeID)
-            let codes = (try? context.fetch(FetchDescriptor<CodeItem>(predicate: #Predicate { $0.uuid == id }))) ?? []
-            if let code = codes.first { model.presentingCode = CodeLibrary(context: context).draft(for: code) }
-        }
         await library.fetchMissingLinkTitles()
     }
 }
 
 extension RootView {
-    /// Opens an item or collection requested by Spotlight, Siri or Shortcuts.
+    /// Opens a screen, code, item or collection requested by Spotlight, Siri, Shortcuts or
+    /// a control. Called when the app becomes active and when an intent posts
+    /// `.typoPendingOpen` while it already is; each request is removed as it is read,
+    /// so it is handled once.
     func handlePendingOpen() {
-        guard let raw = AppGroup.defaults.string(forKey: PendingOpen.key) else {
-            if AppGroup.defaults.string(forKey: AppGroup.Key.pendingCodeID) != nil { Task { await refresh() } }
-            return
+        if let raw = AppGroup.defaults.string(forKey: AppGroup.Key.pendingRoute) {
+            AppGroup.defaults.removeObject(forKey: AppGroup.Key.pendingRoute)
+            model.open(AppRoute(rawValue: raw))
         }
+        if let raw = AppGroup.defaults.string(forKey: AppGroup.Key.pendingCodeID) {
+            AppGroup.defaults.removeObject(forKey: AppGroup.Key.pendingCodeID)
+            if let id = UUID(uuidString: raw) {
+                let codes = (try? context.fetch(FetchDescriptor<CodeItem>(predicate: #Predicate { $0.uuid == id }))) ?? []
+                if let code = codes.first { model.presentingCode = CodeLibrary(context: context).draft(for: code) }
+            }
+        }
+        guard let raw = AppGroup.defaults.string(forKey: PendingOpen.key) else { return }
         AppGroup.defaults.removeObject(forKey: PendingOpen.key)
         let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
         guard parts.count == 2, let id = UUID(uuidString: parts[1]) else { return }

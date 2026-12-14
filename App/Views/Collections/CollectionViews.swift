@@ -5,6 +5,7 @@ import SwiftData
 struct CollectionEditor: View {
     var collection: TypoCollection?
     var onCreate: ((TypoCollection) -> Void)? = nil
+    @Environment(AppModel.self) private var model
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
@@ -71,7 +72,13 @@ struct CollectionEditor: View {
         }
         .confirmationDialog("Delete \(name)?", isPresented: $confirmDelete) {
             Button("Delete Collection", role: .destructive) {
-                if let collection { CollectionLibrary(context: context).delete(collection) }
+                if let collection {
+                    // Leave the board first so nothing renders the deleted collection.
+                    if case .collection(let shown) = model.filter ?? .all, shown == collection {
+                        model.filter = .recents
+                    }
+                    CollectionLibrary(context: context).delete(collection)
+                }
                 dismiss()
             }
         }
@@ -212,7 +219,7 @@ enum CollectionExporter {
     @MainActor
     static func zip(_ collection: TypoCollection, items: [TypoItem]) -> URL? {
         let fm = FileManager.default
-        let safeName = collection.name.replacingOccurrences(of: "/", with: "-")
+        let safeName = safeFilename(collection.name.isEmpty ? "Collection" : collection.name)
         let root = fm.temporaryDirectory.appendingPathComponent("TypoExport-\(UUID().uuidString)", isDirectory: true)
         let folder = root.appendingPathComponent(safeName, isDirectory: true)
         do {
@@ -230,7 +237,7 @@ enum CollectionExporter {
                     notes += "- [\(item.displayTitle)](\(item.text))\n"
                 default:
                     guard let data = item.payload else { continue }
-                    var name = item.filename ?? Ingest.defaultFilename(for: item.utType ?? .data)
+                    var name = safeFilename(item.filename ?? Ingest.defaultFilename(for: item.utType ?? .data))
                     while used.contains(name) { name = "1-" + name }
                     used.insert(name)
                     try data.write(to: folder.appendingPathComponent(name))
@@ -246,9 +253,20 @@ enum CollectionExporter {
         var coordError: NSError?
         NSFileCoordinator().coordinate(readingItemAt: folder, options: [.forUploading], error: &coordError) { tempZip in
             let destination = root.appendingPathComponent("\(safeName).zip")
-            try? fm.copyItem(at: tempZip, to: destination)
-            zipped = destination
+            // Only hand back a URL for a zip that was actually written.
+            do {
+                try fm.copyItem(at: tempZip, to: destination)
+                zipped = destination
+            } catch {
+                zipped = nil
+            }
         }
-        return zipped
+        guard coordError == nil, let result = zipped, fm.fileExists(atPath: result.path) else { return nil }
+        return result
+    }
+
+    /// Path separators are not allowed in file names.
+    private static func safeFilename(_ name: String) -> String {
+        name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
     }
 }

@@ -21,7 +21,13 @@ struct CollectionBoardView: View {
     private var library: CollectionLibrary { CollectionLibrary(context: context) }
     private var items: [TypoItem] {
         let all = library.orderedItems(collection)
-        return kindFilter.map { k in all.filter { $0.kind == k } } ?? all
+        return activeKind.map { k in all.filter { $0.kind == k } } ?? all
+    }
+
+    /// The chosen kind, or nil (All) once the collection has nothing of that kind left.
+    private var activeKind: ItemKind? {
+        guard let kindFilter, library.summary(collection).contains(where: { $0.kind == kindFilter }) else { return nil }
+        return kindFilter
     }
 
     var body: some View {
@@ -31,7 +37,9 @@ struct CollectionBoardView: View {
                 if !library.summary(collection).isEmpty { filterChips }
                 if items.isEmpty {
                     ContentUnavailableView("Empty collection", systemImage: collection.iconIsEmoji ? "square.stack.3d.up" : collection.icon,
-                                           description: Text("Paste, drop files here, add existing items, or share to Typo and pick this collection."))
+                                           description: Text(BuildFeatures.hasShareExtension
+                                                              ? "Paste, drop files here, add existing items, or share to Typo and pick this collection."
+                                                              : "Paste, drop files here, or add existing items."))
                         .padding(.top, 30)
                 } else {
                     board
@@ -63,7 +71,13 @@ struct CollectionBoardView: View {
                     Button("Edit Collection…", systemImage: "pencil") { editing = true }
                     Button("Arrange…", systemImage: "arrow.up.arrow.down") { arranging = true }
                     Button("Copy All", systemImage: "doc.on.doc") { copy(items) }
-                    Button("Export as Zip…", systemImage: "archivebox") { exportURL = CollectionExporter.zip(collection, items: library.orderedItems(collection)) }
+                    Button("Export as Zip…", systemImage: "archivebox") {
+                        if let url = CollectionExporter.zip(collection, items: library.orderedItems(collection)) {
+                            exportURL = url
+                        } else {
+                            model.show("Couldn't export \(collection.name)")
+                        }
+                    }
                     Button(collection.isPinned ? "Unpin" : "Pin", systemImage: collection.isPinned ? "pin.slash" : "pin") {
                         collection.isPinned.toggle(); try? context.save()
                     }
@@ -80,6 +94,9 @@ struct CollectionBoardView: View {
                 .presentationDetents([.height(160)])
         }
         .quickLookPreview($previewURL)
+        .onChange(of: library.summary(collection).map { $0.kind }) { _, kinds in
+            if let kindFilter, !kinds.contains(kindFilter) { self.kindFilter = nil }
+        }
     }
 
     // MARK: Header
@@ -118,7 +135,7 @@ struct CollectionBoardView: View {
     }
 
     private func chip(_ kind: ItemKind?, _ title: String, _ hue: Hue) -> some View {
-        let on = kindFilter == kind
+        let on = activeKind == kind
         return Button { withAnimation(.smooth) { kindFilter = kind } } label: {
             Text(title).font(.subheadline.weight(.semibold))
                 .foregroundStyle(on ? hue.inkColor : .primary)

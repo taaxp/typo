@@ -10,6 +10,8 @@ struct ItemDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var previewURL: URL?
     @State private var polishing = false
+    /// The fill-in sheet for a template, shown from here because this view is itself a sheet.
+    @State private var fillingTemplate: TypoItem?
 
     private var library: TypoLibrary { TypoLibrary(context: context) }
 
@@ -71,7 +73,7 @@ struct ItemDetailView: View {
                 }
             }
 
-            if item.kind == .text || item.kind == .link {
+            if BuildFeatures.hasKeyboard && (item.kind == .text || item.kind == .link) {
                 Section {
                     HStack(spacing: 2) {
                         Text(";").font(.body.monospaced().weight(.bold)).foregroundStyle(Hues.named("Dusk").inkColor)
@@ -162,11 +164,18 @@ struct ItemDetailView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 Button("Copy", systemImage: "doc.on.doc") {
-                    Clipboard.copy([item])
-                    model.show("Copied")
+                    if model.interceptTemplateCopy([item]) {
+                        // The root view cannot present over this sheet, so fill it in here.
+                        model.fillingTemplate = nil
+                        fillingTemplate = item
+                    } else {
+                        Clipboard.copy([item])
+                        model.show("Copied")
+                    }
                 }
             }
         }
+        .sheet(item: $fillingTemplate) { item in NavigationStack { FillTemplateView(item: item) } }
         .quickLookPreview($previewURL)
     }
 

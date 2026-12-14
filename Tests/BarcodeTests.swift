@@ -13,6 +13,13 @@ struct BarcodeTests {
         #expect(try EAN.normalised("036000291452", upc: true).count == 13)
     }
 
+    @Test func eanRejectsNonASCIINumerals() {
+        // '十' has a whole-number value of 10 and used to crash the pattern lookup.
+        #expect(throws: CodeError.self) { try EAN.normalised("40063813339十", upc: false) }
+        #expect(throws: CodeError.self) { try CodeGenerator.matrix(for: "40063813339⑩", symbology: .ean13) }
+        #expect(throws: CodeError.self) { try EAN.normalised("٤٠٠٦٣٨١٣٣٣٩٣", upc: false) }
+    }
+
     @Test func eanPatternHas95Modules() throws {
         let m = try CodeGenerator.matrix(for: "4006381333931", symbology: .ean13)
         #expect(m.width == 95 && m.height == 1)

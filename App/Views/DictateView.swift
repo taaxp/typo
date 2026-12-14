@@ -11,6 +11,8 @@ struct DictateView: View {
     @State private var dictation = Dictation()
     @State private var draft = ""
     @State private var original: String?
+    /// The text already in the draft when dictation started; dictated words are added after it.
+    @State private var dictationBase = ""
     @State private var polishing: PolishStyle?
     @State private var tags: [Tag] = []
     @State private var collections: [TypoCollection] = []
@@ -78,7 +80,12 @@ struct DictateView: View {
             }
         }
         .onChange(of: dictation.transcript) { _, new in
-            if dictation.state == .listening { draft = new }
+            guard dictation.state == .listening else { return }
+            let base = dictationBase
+            let separator = base.isEmpty || base.hasSuffix(" ") || base.hasSuffix("\n") ? "" : " "
+            draft = new.isEmpty ? base : base + separator + new
+            // Undo Polish would now throw away the newly dictated words.
+            if !new.isEmpty { original = nil }
         }
         .onDisappear { Task { await dictation.stop() } }
     }
@@ -91,7 +98,7 @@ struct DictateView: View {
             Task {
                 if !listening {
                     dictation.reset()
-                    original = nil
+                    dictationBase = draft
                 }
                 await dictation.toggle()
             }

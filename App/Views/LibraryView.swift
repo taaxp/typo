@@ -113,9 +113,40 @@ struct LibraryView: View {
             switch model.filter ?? .all {
             case .codes: NavigationStack { CodesView() }
             case .vault: NavigationStack { VaultView() }
-            case .collection(let c): NavigationStack { CollectionBoardView(collection: c) }
+            case .collection(let c):
+                // Never read a deleted collection; the onChange below moves the selection away.
+                if Self.isGone(c) {
+                    Color.clear
+                } else {
+                    // One identity per collection so board state (such as its kind filter) starts fresh.
+                    // Keyed by uuid: persistentModelID changes when a new collection is first saved.
+                    NavigationStack { CollectionBoardView(collection: c) }
+                        .id(c.uuid)
+                }
+            case .tag(let t) where Self.isGone(t):
+                Color.clear
             case let other: ItemListView(filter: other)
             }
+        }
+        .onChange(of: collections) { resetStaleFilter() }
+        .onChange(of: tags) { resetStaleFilter() }
+    }
+
+    /// True once a model has been deleted from its context.
+    private static func isGone<M: PersistentModel>(_ m: M) -> Bool {
+        m.isDeleted || m.modelContext == nil
+    }
+
+    /// If the selected collection or tag was deleted (here, in Settings or on another
+    /// device), go back to Recents instead of showing a deleted model.
+    private func resetStaleFilter() {
+        switch model.filter ?? .all {
+        case .collection(let c) where Self.isGone(c) || !collections.contains(c):
+            model.filter = .recents
+        case .tag(let t) where Self.isGone(t) || !tags.contains(t):
+            model.filter = .recents
+        default:
+            break
         }
     }
 
@@ -146,6 +177,9 @@ struct ItemListView: View {
     @State private var dropTargeted = false
     @State private var qrDraft: CodeDraft?
     @State private var newCollectionFor: TypoItem?
+    /// Items waiting for the user to confirm a multi-item delete.
+    @State private var pendingDelete: [TypoItem] = []
+    @State private var confirmingDelete = false
     @Query(sort: \TypoCollection.name) private var collections: [TypoCollection]
     #if os(iOS)
     @State private var editMode: EditMode = .inactive
@@ -270,6 +304,16 @@ struct ItemListView: View {
             if case .success(let urls) = result { importFiles(urls) }
         }
         .quickLookPreview($previewURL)
+        .confirmationDialog("Delete \(pendingDelete.count) items?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete \(pendingDelete.count) Items", role: .destructive) {
+                // pendingDelete is left as is so the title doesn't read "0 items" while it closes.
+                library.delete(pendingDelete.filter { $0.modelContext != nil && !$0.isDeleted })
+                selection.removeAll()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This can't be undone.")
+        }
     }
 
     // MARK: Dock
@@ -283,8 +327,13 @@ struct ItemListView: View {
                     Button("Copy \(selection.count)", systemImage: "doc.on.doc") { copy(selectedItems) }
                         .disabled(selection.isEmpty)
                     Button("Delete", systemImage: "trash", role: .destructive) {
-                        library.delete(selectedItems)
-                        selection.removeAll()
+                        let items = selectedItems
+                        if items.count > 1 {
+                            confirmDelete(items)
+                        } else {
+                            library.delete(items)
+                            selection.removeAll()
+                        }
                     }
                     .disabled(selection.isEmpty)
                 }
@@ -337,8 +386,14 @@ struct ItemListView: View {
         Menu {
             Button("Quick Save with Tags…", systemImage: "tag") { model.open(.quickSave) }
             Button("New QR Code…", systemImage: "qrcode") { model.open(.newCode) }
-            Button("Add Member Card…", systemImage: "barcode") { model.open(.codes) }
-            Button("Add Bank Card…", systemImage: "creditcard") { model.open(.vault) }
+            Button("Add Member Card…", systemImage: "barcode") {
+                model.startNewMemberCard = true
+                model.open(.codes)
+            }
+            Button("Add Bank Card…", systemImage: "creditcard") {
+                model.startNewBankCard = true
+                model.open(.vault)
+            }
             Button("New Collection…", systemImage: "square.stack.3d.up") { model.open(.newCollection) }
             Divider()
             Button("Photo or GIF from URL…", systemImage: "photo.badge.arrow.down") {
@@ -346,8 +401,10 @@ struct ItemListView: View {
                 showImageURLPrompt = true
             }
             Button("Import Files…", systemImage: "doc.badge.plus") { showFileImporter = true }
-            Divider()
-            Button("Sync Status", systemImage: "icloud") { model.open(.sync) }
+            if BuildFeatures.hasICloudSync {
+                Divider()
+                Button("Sync Status", systemImage: "icloud") { model.open(.sync) }
+            }
         } label: {
             Image(systemName: "ellipsis").font(.title3.weight(.semibold)).frame(width: 44, height: 44)
         }
@@ -384,7 +441,7 @@ struct ItemListView: View {
     private func contextMenu(for items: [TypoItem]) -> some View {
         if items.count > 1 {
             Button("Copy \(items.count) Items", systemImage: "doc.on.doc") { copy(items) }
-            Button("Delete \(items.count) Items", systemImage: "trash", role: .destructive) { library.delete(items) }
+            Button("Delete \(items.count) Items", systemImage: "trash", role: .destructive) { confirmDelete(items) }
         } else if let item = items.first {
             Button("Copy", systemImage: "doc.on.doc") { copy([item]) }
             if item.byteCount > 0 {
@@ -431,6 +488,12 @@ struct ItemListView: View {
 
     // MARK: Actions
 
+    private func confirmDelete(_ items: [TypoItem]) {
+        guard !items.isEmpty else { return }
+        pendingDelete = items
+        confirmingDelete = true
+    }
+
     private func copy(_ items: [TypoItem]) {
         guard !items.isEmpty else { return }
         if model.interceptTemplateCopy(items) { return }
@@ -463,17 +526,27 @@ struct ItemListView: View {
 
     private func importFiles(_ urls: [URL]) {
         var count = 0
+        var tooLarge = 0
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else { continue }
+            // Check the size before reading so a huge file is never loaded into memory.
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if size > Ingest.maxBytes { tooLarge += 1; continue }
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { continue }
             let type = UTType(filenameExtension: url.pathExtension) ?? .data
             if let draft = try? Ingest.draft(fromData: data, type: type, filename: url.lastPathComponent) {
                 library.save(draft)
                 count += 1
             }
         }
-        model.show("Imported \(count)")
+        if tooLarge > 0 {
+            let limit = Ingest.maxBytes / 1_048_576
+            model.show(tooLarge == 1 ? "Imported \(count). 1 file is over \(limit) MB"
+                                     : "Imported \(count). \(tooLarge) files are over \(limit) MB")
+        } else {
+            model.show("Imported \(count)")
+        }
     }
 
     private func dragProvider(for item: TypoItem) -> NSItemProvider {
@@ -491,10 +564,14 @@ struct ItemListView: View {
             ContentUnavailableView.search(text: search)
         } else if filter == .recents {
             ContentUnavailableView("All caught up", systemImage: "checkmark.circle",
-                                   description: Text("New saves from the share sheet, clipboard, drag and drop or Shortcuts appear here."))
+                                   description: Text(BuildFeatures.hasShareExtension
+                                                      ? "New saves from the share sheet, clipboard, drag and drop or Shortcuts appear here."
+                                                      : "New saves from the clipboard, drag and drop or Shortcuts appear here."))
         } else {
             ContentUnavailableView("Nothing here yet", systemImage: "tray",
-                                   description: Text("Paste, drop a file here, or share to Typo from any app."))
+                                   description: Text(BuildFeatures.hasShareExtension
+                                                      ? "Paste, drop a file here, or share to Typo from any app."
+                                                      : "Paste, or drop a file here."))
         }
     }
 }

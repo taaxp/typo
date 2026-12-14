@@ -34,17 +34,17 @@ struct VaultView: View {
                 }
             }
         }
+        // Relocking after time in the background is handled app-wide in RootView. Here,
+        // hide any full number before iOS takes the app switcher snapshot.
         .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .background: lock.didEnterBackground()
-            case .active:
-                lock.didBecomeActive()
-                if !lock.isUnlocked { vault.forget() }
-            default: break
-            }
+            if phase != .active { revealed = nil }
         }
         .onChange(of: lock.isUnlocked) { _, unlocked in
-            if unlocked { vault.reload() } else { vault.forget(); revealed = nil }
+            if unlocked { vault.reload(); startNewCardIfAsked() } else { vault.forget(); revealed = nil }
+        }
+        .onAppear { startNewCardIfAsked() }
+        .onChange(of: model.startNewBankCard) { _, new in
+            if new { startNewCardIfAsked() }
         }
         .sheet(item: $editing) { card in NavigationStack { CardEditor(card: card) } }
         .sheet(isPresented: $addingManually) { NavigationStack { CardEditor(card: nil) } }
@@ -140,6 +140,14 @@ struct VaultView: View {
     private func lockNow() {
         lock.lock()
         vault.forget()
+    }
+
+    /// "Add Bank Card…" sets `startNewBankCard`; open the card editor once the vault is
+    /// unlocked. While locked, the request waits for the unlock prompt to succeed.
+    private func startNewCardIfAsked() {
+        guard model.startNewBankCard, lock.isUnlocked else { return }
+        model.startNewBankCard = false
+        addingManually = true
     }
 }
 

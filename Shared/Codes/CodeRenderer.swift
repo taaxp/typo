@@ -35,10 +35,12 @@ struct CodeCanvas: View {
 
     private var matrixCanvas: some View {
         Canvas { ctx, size in
+            // Columns and rows differ for non-square codes such as PDF417.
             let cols = CGFloat(matrix.width + quietZone * 2)
-            let m = min(size.width, size.height) / cols          // module size in points
+            let rows = CGFloat(matrix.height + quietZone * 2)
+            let m = min(size.width / cols, size.height / rows)   // module size in points
             let origin = CGPoint(x: (size.width - m * cols) / 2 + m * CGFloat(quietZone),
-                                 y: (size.height - m * cols) / 2 + m * CGFloat(quietZone))
+                                 y: (size.height - m * rows) / 2 + m * CGFloat(quietZone))
             let isQR = symbology == .qr
             let badgeRect = badgeModuleRect()
 

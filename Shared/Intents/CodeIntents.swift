@@ -17,6 +17,7 @@ struct ShowCodeIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         AppGroup.defaults.set(code.id.uuidString, forKey: AppGroup.Key.pendingCodeID)
+        NotificationCenter.default.post(name: .typoPendingOpen, object: nil)
         return .result()
     }
 }

@@ -46,6 +46,24 @@ struct QRPayloadTests {
         #expect(vcard.hasSuffix("END:VCARD"))
     }
 
+    @Test func meCardConvertsToVCard() throws {
+        let mecard = #"MECARD:N:Example,Alex;TEL:+61400000000;EMAIL:alex@example.com;ORG:Acme\; Pty\, Ltd;URL:https\://example.com;NOTE:Back\\slash;;"#
+        let vcard = try #require(QRPayload.vCard(fromMeCard: mecard))
+        #expect(vcard.hasPrefix("BEGIN:VCARD\r\nVERSION:3.0"))
+        #expect(vcard.hasSuffix("END:VCARD"))
+        #expect(vcard.contains("N:Example;Alex;;;"))
+        #expect(vcard.contains("FN:Alex Example"))
+        #expect(vcard.contains("TEL:+61400000000"))
+        #expect(vcard.contains("EMAIL:alex@example.com"))
+        #expect(vcard.contains("ORG:Acme\\; Pty\\, Ltd"))
+        #expect(vcard.contains("URL:https://example.com"))
+        #expect(vcard.contains("NOTE:Back\\\\slash"))
+        // An escaped comma in N is part of the name, not the separator.
+        #expect(QRPayload.vCard(fromMeCard: #"MECARD:N:Smith\, Jr;;"#)?.contains("N:;Smith\\, Jr;;;") == true)
+        #expect(QRPayload.vCard(fromMeCard: "MECARD:;;") == nil)
+        #expect(QRPayload.vCard(fromMeCard: "BEGIN:VCARD") == nil)
+    }
+
     @Test func draftKeepsWiFiPasswordOutOfStoredPayload() {
         var draft = CodeDraft()
         draft.type = .wifi

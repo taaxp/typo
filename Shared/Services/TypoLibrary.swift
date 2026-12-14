@@ -122,25 +122,41 @@ struct TypoLibrary {
         try? context.save()
     }
 
+    // MARK: Looking up
+
+    /// The item with this id, or nil once it has been deleted (here, in another
+    /// window or by sync). Use after an `await` instead of a reference held across it.
+    func liveItem(_ uuid: UUID) -> TypoItem? {
+        let items = (try? context.fetch(FetchDescriptor<TypoItem>(predicate: #Predicate { $0.uuid == uuid }))) ?? []
+        return items.first { !$0.isDeleted && $0.modelContext != nil }
+    }
+
     // MARK: Links
 
     /// Fills in a link's title and preview image (e.g. a YouTube thumbnail) from
     /// the page. A title the user set is never overwritten.
     func fetchLinkTitle(for item: TypoItem) async {
         #if canImport(LinkPresentation)
-        guard item.kind == .link, !item.didFetchLinkTitle, let url = item.url else { return }
+        guard !item.isDeleted, item.modelContext != nil,
+              item.kind == .link, !item.didFetchLinkTitle, let url = item.url else { return }
         item.didFetchLinkTitle = true
+        let uuid = item.uuid
         let provider = LPMetadataProvider()
         provider.timeout = 10
-        if let metadata = try? await provider.startFetchingMetadata(for: url) {
-            if let title = metadata.title, !title.isEmpty, !item.hasCustomTitle {
-                item.title = title
+        let metadata = try? await provider.startFetchingMetadata(for: url)
+        // The item may have been deleted while the page loaded.
+        guard let live = liveItem(uuid) else { return }
+        if let metadata {
+            if let title = metadata.title, !title.isEmpty, !live.hasCustomTitle {
+                live.title = title
             }
-            if item.thumbnail == nil, let imageProvider = metadata.imageProvider,
+            if live.thumbnail == nil, let imageProvider = metadata.imageProvider,
                let data = try? await Self.loadImageData(imageProvider) {
-                item.thumbnail = Ingest.thumbnail(for: data, maxPixel: 600)
+                guard let afterImage = liveItem(uuid) else { return }
+                afterImage.thumbnail = Ingest.thumbnail(for: data, maxPixel: 600)
             }
-            item.touch()
+            guard let stillLive = liveItem(uuid) else { return }
+            stillLive.touch()
         }
         try? context.save()
         #endif
@@ -158,7 +174,8 @@ struct TypoLibrary {
 
     /// A poster frame for saved videos, from about one second in.
     func makeVideoThumbnail(for item: TypoItem) async {
-        guard let url = TempFiles.url(for: item) else { return }
+        guard !item.isDeleted, item.modelContext != nil, let url = TempFiles.url(for: item) else { return }
+        let uuid = item.uuid
         let asset = AVURLAsset(url: url)
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
@@ -168,7 +185,9 @@ struct TypoLibrary {
         guard let dest = CGImageDestinationCreateWithData(out, "public.jpeg" as CFString, 1, nil) else { return }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.75] as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return }
-        item.thumbnail = out as Data
+        // The item may have been deleted while the frame was generated.
+        guard let live = liveItem(uuid) else { return }
+        live.thumbnail = out as Data
         try? context.save()
     }
 

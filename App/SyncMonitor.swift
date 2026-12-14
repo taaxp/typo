@@ -55,6 +55,9 @@ final class SyncMonitor {
     }
 
     var accountDescription: String {
+        guard BuildFeatures.hasICloudSync else {
+            return "iCloud sync isn't included in this version. Your library is stored on this device only."
+        }
         switch accountStatus {
         case .available: "Signed in to iCloud"
         case .noAccount: "Not signed in to iCloud. Your library stays on this device until you sign in."
@@ -78,6 +81,8 @@ final class SyncMonitor {
     /// Re-queues every item and tag for upload by touching them, which creates new
     /// local history that the sync engine exports. Safe: no data is deleted.
     func repair(context: ModelContext) async {
+        // Nothing to repair when this build has no iCloud sync.
+        guard BuildFeatures.hasICloudSync else { return }
         isRepairing = true
         defer { isRepairing = false }
         await refreshAccountStatus()

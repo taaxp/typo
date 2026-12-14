@@ -54,3 +54,4 @@ enum AppGroup {
         static let keyboardLastRefresh = "keyboard.lastRefresh"
     }
 }
+

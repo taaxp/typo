@@ -24,7 +24,7 @@ struct ItemRow: View {
                             .foregroundStyle(Hues.named("Dusk").gradient)
                             .accessibilityLabel("Template")
                     }
-                    if !item.shortcut.isEmpty {
+                    if BuildFeatures.hasKeyboard && !item.shortcut.isEmpty {
                         Text(";" + item.shortcut).font(.caption2.monospaced().weight(.semibold))
                             .padding(.horizontal, 5).padding(.vertical, 1)
                             .background(.thinMaterial, in: Capsule())

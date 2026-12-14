@@ -149,7 +149,11 @@ enum EAN {
 
     /// Normalises input to 13 digits with a valid check digit, or throws.
     static func normalised(_ input: String, upc: Bool) throws -> [Int] {
-        let digits = input.compactMap { $0.wholeNumberValue }
+        // ASCII 0-9 only: other numerals ('十', '⑩') have whole-number values above 9.
+        let digits = input.compactMap { ch -> Int? in
+            guard ch.isASCII, let d = ch.wholeNumberValue, (0...9).contains(d) else { return nil }
+            return d
+        }
         guard digits.count == input.filter({ !$0.isWhitespace }).count else {
             throw CodeError.invalidDigits("Use digits only.")
         }

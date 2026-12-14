@@ -12,6 +12,8 @@ struct CodesView: View {
     @State private var editing: CodeItem?
     @State private var presenting: CodeDraft?
     @State private var creating = false
+    /// Waiting for the user to confirm a delete from the context menu.
+    @State private var confirmDelete: CodeItem?
 
     private var library: CodeLibrary { CodeLibrary(context: context) }
 
@@ -54,6 +56,16 @@ struct CodesView: View {
                 Button(section == .qr ? "New QR Code" : "New Member Card", systemImage: "plus") { creating = true }
             }
         }
+        .confirmationDialog("Delete this code?", isPresented: Binding(get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } }),
+                            presenting: confirmDelete) { item in
+            Button(item.title.isEmpty ? "Delete" : "Delete \(item.title)", role: .destructive) { library.delete(item) }
+        } message: { item in
+            Text(item.secretRef != nil ? "Its saved Wi-Fi password is removed from this device too." : "This can't be undone.")
+        }
+        .onAppear { startNewMemberCardIfAsked() }
+        .onChange(of: model.startNewMemberCard) { _, new in
+            if new { startNewMemberCardIfAsked() }
+        }
         .sheet(isPresented: $creating) {
             NavigationStack { QRStudioView(draft: newDraft()) }
         }
@@ -65,6 +77,14 @@ struct CodesView: View {
         #else
         .sheet(item: $presenting) { PresentCodeView(draft: $0).frame(minWidth: 520, minHeight: 640) }
         #endif
+    }
+
+    /// "Add Member Card…" sets `startNewMemberCard`; open the new member card editor once.
+    private func startNewMemberCardIfAsked() {
+        guard model.startNewMemberCard else { return }
+        model.startNewMemberCard = false
+        section = .member
+        creating = true
     }
 
     private func newDraft() -> CodeDraft {
@@ -85,13 +105,15 @@ struct CodesView: View {
             item.isPinned.toggle(); try? context.save()
         }
         #if os(iOS)
-        Button(item.showOnWidget ? "Remove from Widget" : "Show on Widget", systemImage: "square.grid.2x2") {
-            library.setOnWidget(item, !item.showOnWidget)
-            model.show(item.showOnWidget ? "On your widget" : "Removed from widget")
+        if BuildFeatures.hasWidgets {
+            Button(item.showOnWidget ? "Remove from Widget" : "Show on Widget", systemImage: "square.grid.2x2") {
+                library.setOnWidget(item, !item.showOnWidget)
+                model.show(item.showOnWidget ? "On your widget" : "Removed from widget")
+            }
         }
         #endif
         Divider()
-        Button("Delete", systemImage: "trash", role: .destructive) { library.delete(item) }
+        Button("Delete…", systemImage: "trash", role: .destructive) { confirmDelete = item }
     }
 }
 
@@ -120,7 +142,7 @@ private struct CodeTile: View {
                 if item.isPinned { Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Hues.named("Amber").gradient) }
                 Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(1)
                 Spacer(minLength: 0)
-                if item.showOnWidget { Image(systemName: "square.grid.2x2.fill").font(.caption2).foregroundStyle(.secondary) }
+                if item.showOnWidget && BuildFeatures.hasWidgets { Image(systemName: "square.grid.2x2.fill").font(.caption2).foregroundStyle(.secondary) }
             }
             HueChip(title: item.isMemberCard ? (Symbology(rawValue: item.symbologyRaw)?.title ?? "Card") : draft.type.title,
                     hue: hue, compact: true)

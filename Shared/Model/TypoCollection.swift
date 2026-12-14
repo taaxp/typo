@@ -34,6 +34,13 @@ final class TypoCollection {
     }
 
     var hue: Hue { Hues.named(hueName) }
-    var iconIsEmoji: Bool { icon.unicodeScalars.first?.properties.isEmojiPresentation == true }
+    /// True when the icon is drawn as text (an emoji or a typed character) rather than
+    /// as an SF Symbol. Symbol names are plain ASCII and longer than one character, so a
+    /// single character or anything non-ASCII (including ❤️, ☀️ and ✈️, which are
+    /// text-default scalars followed by U+FE0F) is a glyph.
+    var iconIsEmoji: Bool {
+        guard !icon.isEmpty else { return false }
+        return icon.count == 1 || icon.unicodeScalars.contains { !$0.isASCII || $0.properties.isEmojiPresentation }
+    }
     var count: Int { items?.count ?? 0 }
 }

@@ -10,24 +10,33 @@ struct SyncStatusView: View {
 
     private var sync: SyncMonitor { model.sync }
     private var healthy: Bool { sync.accountStatus == .available && sync.lastError == nil }
+    /// False in the free build, which has no iCloud entitlement: the screen says so plainly.
+    private var hasCloudSync: Bool { BuildFeatures.hasICloudSync }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
                 // Hero
                 VStack(spacing: 10) {
-                    HueTile(hue: healthy ? Hues.named("Lagoon") : Hues.named("Amber"),
-                            symbol: healthy ? "checkmark.icloud.fill" : "exclamationmark.icloud.fill", size: 68)
-                    Text(healthy ? "Up to date" : "Needs attention").font(.title2.weight(.bold))
+                    if hasCloudSync {
+                        HueTile(hue: healthy ? Hues.named("Lagoon") : Hues.named("Amber"),
+                                symbol: healthy ? "checkmark.icloud.fill" : "exclamationmark.icloud.fill", size: 68)
+                        Text(healthy ? "Up to date" : "Needs attention").font(.title2.weight(.bold))
+                    } else {
+                        HueTile(hue: Hues.named("Fog"), symbol: "iphone", size: 68)
+                        Text("On this device").font(.title2.weight(.bold))
+                    }
                     Text(sync.accountDescription).font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
                 .padding(24).frame(maxWidth: .infinity)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
 
                 // Stats
-                HStack(spacing: 12) {
-                    stat("Sent", date: sync.lastSent, active: sync.inProgress.contains("Send"), hue: Hues.named("Ocean"), symbol: "arrow.up")
-                    stat("Received", date: sync.lastReceived, active: sync.inProgress.contains("Receive"), hue: Hues.named("Sage"), symbol: "arrow.down")
+                if hasCloudSync {
+                    HStack(spacing: 12) {
+                        stat("Sent", date: sync.lastSent, active: sync.inProgress.contains("Send"), hue: Hues.named("Ocean"), symbol: "arrow.up")
+                        stat("Received", date: sync.lastReceived, active: sync.inProgress.contains("Receive"), hue: Hues.named("Sage"), symbol: "arrow.down")
+                    }
                 }
                 HStack {
                     Text("Items in library")
@@ -37,28 +46,30 @@ struct SyncStatusView: View {
                 .padding(16)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 
-                if let error = sync.lastError {
+                if hasCloudSync, let error = sync.lastError {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(Hues.named("Coral").inkColor)
                         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
                         .background(Hues.named("Coral").softGradient, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
 
-                Button {
-                    confirmRepair = true
-                } label: {
-                    HStack {
-                        if sync.isRepairing { ProgressView() } else { Image(systemName: "arrow.triangle.2.circlepath.icloud") }
-                        Text("Repair Sync").fontWeight(.semibold)
+                if hasCloudSync {
+                    Button {
+                        confirmRepair = true
+                    } label: {
+                        HStack {
+                            if sync.isRepairing { ProgressView() } else { Image(systemName: "arrow.triangle.2.circlepath.icloud") }
+                            Text("Repair Sync").fontWeight(.semibold)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 6)
                     }
-                    .frame(maxWidth: .infinity).padding(.vertical, 6)
-                }
-                .buttonStyle(.glass)
-                .controlSize(.large)
-                .disabled(sync.isRepairing)
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                    .disabled(sync.isRepairing)
 
-                Text("Re-checks your iCloud account and queues every item to be sent again. Nothing is deleted. Sync runs on Apple's schedule, so changes can take a minute to arrive on your other devices.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    Text("Re-checks your iCloud account and queues every item to be sent again. Nothing is deleted. Sync runs on Apple's schedule, so changes can take a minute to arrive on your other devices.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
 
                 if !sync.log.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
@@ -82,7 +93,9 @@ struct SyncStatusView: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
 
-                Label("Your library lives in your own private iCloud and on your devices. No account, no server, no analytics, no tracking.",
+                Label(hasCloudSync
+                      ? "Your library lives in your own private iCloud and on your devices. No account, no server, no analytics, no tracking."
+                      : "Your library lives on this device. No account, no server, no analytics, no tracking.",
                       systemImage: "lock.fill")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -93,12 +106,13 @@ struct SyncStatusView: View {
         .toolbar {
             ToolbarItem(placement: .confirmationAction) { Button("Done", systemImage: "checkmark") { dismiss() } }
         }
-        .confirmationDialog("Repair sync?", isPresented: $confirmRepair) {
+        .confirmationDialog("Repair sync?", isPresented: Binding(get: { hasCloudSync && confirmRepair },
+                                                                 set: { confirmRepair = $0 })) {
             Button("Repair") { Task { await sync.repair(context: context) } }
         } message: {
             Text("All items will be uploaded to iCloud again. This can use mobile data if you have large files.")
         }
-        .refreshable { await sync.refreshAccountStatus() }
+        .refreshable { if hasCloudSync { await sync.refreshAccountStatus() } }
     }
 
     private func stat(_ title: String, date: Date?, active: Bool, hue: Hue, symbol: String) -> some View {

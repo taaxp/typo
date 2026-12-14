@@ -5,6 +5,7 @@ import VisionKit
 import Vision
 import Contacts
 import ContactsUI
+import AVFoundation
 
 /// Point the camera at a QR code, barcode, printed text or a business card.
 /// Tap what it finds; Typo routes each result to the right place.
@@ -21,19 +22,39 @@ struct ScanView: View {
     @State private var newContact: CNContact?
     @State private var studioDraft: CodeDraft?
     @State private var capturing = false
+    /// nil until camera permission has been checked (and asked for the first time).
+    @State private var cameraAllowed: Bool?
+    @State private var scanFailed = false
+
+    /// The live scanner can run: supported hardware, camera access on, and it started.
+    private var cameraReady: Bool {
+        DataScannerViewController.isSupported && cameraAllowed == true
+            && DataScannerViewController.isAvailable && !scanFailed
+    }
 
     var body: some View {
         ZStack {
-            if DataScannerViewController.isSupported {
-                LiveScanner(mode: mode, scanner: $scanner) { add($0) }
-                    .ignoresSafeArea()
-            } else {
+            if !DataScannerViewController.isSupported {
                 ContentUnavailableView("Scanning isn't supported on this device", systemImage: "camera.metering.unknown",
                                        description: Text("Live scanning needs an iPhone or iPad with an A12 chip or later."))
+            } else if cameraReady {
+                LiveScanner(mode: mode, scanner: $scanner, onTap: { add($0) }, onError: { _ in scanFailed = true })
+                    .ignoresSafeArea()
+            } else if cameraAllowed != nil {
+                CameraUnavailableView(failedToStart: scanFailed)
             }
         }
+        // Keep full-screen size while the permission check runs or the fallback shows,
+        // so the top bar and bottom panel stay at the screen edges.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task {
+            guard DataScannerViewController.isSupported else { return }
+            cameraAllowed = await CameraAccess.isAllowed()
+        }
         .overlay(alignment: .top) { topBar }
-        .overlay(alignment: .bottom) { bottomPanel }
+        .overlay(alignment: .bottom) {
+            if cameraReady { bottomPanel }
+        }
         .sheet(item: Binding(get: { newContact.map(IdentifiedContact.init) }, set: { newContact = $0?.contact })) { wrapped in
             NewContactView(contact: wrapped.contact) { newContact = nil }
         }
@@ -137,7 +158,13 @@ struct ScanView: View {
                 }
             case .contact(let vCard):
                 actions.append(.init(title: "Add to Contacts", symbol: "person.badge.plus") {
-                    newContact = (try? CNContactVCardSerialization.contacts(with: Data(vCard.utf8)))?.first
+                    // Contacts only reads vCards, so a MECARD is converted first.
+                    let card = QRPayload.vCard(fromMeCard: vCard) ?? vCard
+                    if let contact = (try? CNContactVCardSerialization.contacts(with: Data(card.utf8)))?.first {
+                        newContact = contact
+                    } else {
+                        done("Couldn't read the contact in this code.")
+                    }
                 })
                 actions.append(saveText(raw, library))
             default:
@@ -245,6 +272,8 @@ private struct LiveScanner: UIViewControllerRepresentable {
     let mode: ScanView.Mode
     @Binding var scanner: DataScannerViewController?
     let onTap: (RecognizedItem) -> Void
+    /// Called when scanning can't start or stops being available (for example, camera access is turned off).
+    let onError: (Error) -> Void
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let controller = DataScannerViewController(
@@ -258,7 +287,7 @@ private struct LiveScanner: UIViewControllerRepresentable {
         controller.delegate = context.coordinator
         DispatchQueue.main.async {
             scanner = controller
-            try? controller.startScanning()
+            do { try controller.startScanning() } catch { onError(error) }
         }
         return controller
     }
@@ -269,14 +298,55 @@ private struct LiveScanner: UIViewControllerRepresentable {
         controller.stopScanning()
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(onTap: onTap) }
+    func makeCoordinator() -> Coordinator { Coordinator(onTap: onTap, onError: onError) }
 
     final class Coordinator: NSObject, DataScannerViewControllerDelegate {
         let onTap: (RecognizedItem) -> Void
-        init(onTap: @escaping (RecognizedItem) -> Void) { self.onTap = onTap }
+        let onError: (Error) -> Void
+        init(onTap: @escaping (RecognizedItem) -> Void, onError: @escaping (Error) -> Void) {
+            self.onTap = onTap
+            self.onError = onError
+        }
 
         func dataScanner(_ dataScanner: DataScannerViewController, didTapOn item: RecognizedItem) {
             onTap(item)
+        }
+
+        func dataScanner(_ dataScanner: DataScannerViewController, becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
+            onError(error)
+        }
+    }
+}
+
+/// Camera permission for the live scanners.
+enum CameraAccess {
+    /// Asks the first time; false when access is denied or restricted.
+    static func isAllowed() async -> Bool {
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return true
+        case .notDetermined: return await AVCaptureDevice.requestAccess(for: .video)
+        default: return false
+        }
+    }
+}
+
+/// Shown instead of a dead black preview when the camera can't be used.
+struct CameraUnavailableView: View {
+    /// Scanning was allowed but failed to start, rather than access being off.
+    var failedToStart = false
+
+    var body: some View {
+        ContentUnavailableView {
+            Label(failedToStart ? "The camera couldn't start" : "Camera access is off", systemImage: "video.slash")
+        } description: {
+            Text(failedToStart
+                 ? "Check that camera access is on for Typo in Settings, then close this screen and try again."
+                 : "Typo needs the camera to scan. Turn on camera access for Typo in Settings.")
+        } actions: {
+            Button("Open Settings") {
+                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+            }
+            .buttonStyle(.borderedProminent)
         }
     }
 }

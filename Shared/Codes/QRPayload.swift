@@ -200,6 +200,121 @@ enum QRPayload {
         return lines.joined(separator: "\r\n")
     }
 
+    // MARK: Contact (MECARD)
+
+    /// Converts a MECARD (`MECARD:N:Last,First;TEL:...;EMAIL:...;;`) to a vCard 3.0
+    /// string, because `CNContactVCardSerialization` only reads vCards. MECARD escapes
+    /// `\ ; : ,` with a backslash. Returns nil when it is not a MECARD or holds nothing usable.
+    static func vCard(fromMeCard raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.uppercased().hasPrefix("MECARD:") else { return nil }
+
+        // Split into fields on unescaped ";". Values keep their escapes for now so an
+        // escaped comma in N is not mistaken for the surname/given name separator.
+        var fields: [(key: String, value: String)] = []
+        var key = ""
+        var value = ""
+        var inKey = true
+        var escaping = false
+        for ch in trimmed.dropFirst(7) {
+            if escaping {
+                if inKey { key.append(ch) } else { value.append("\\"); value.append(ch) }
+                escaping = false
+            } else if ch == "\\" {
+                escaping = true
+            } else if inKey && ch == ":" {
+                inKey = false
+            } else if ch == ";" {
+                let k = key.trimmingCharacters(in: .whitespaces).uppercased()
+                if !inKey && !k.isEmpty { fields.append((key: k, value: value)) }
+                key = ""; value = ""; inKey = true
+            } else if inKey {
+                key.append(ch)
+            } else {
+                value.append(ch)
+            }
+        }
+        let lastKey = key.trimmingCharacters(in: .whitespaces).uppercased()
+        if !inKey && !lastKey.isEmpty { fields.append((key: lastKey, value: value)) }
+
+        var family = ""
+        var given = ""
+        var fallbackName = ""
+        var lines: [String] = []
+        for field in fields {
+            let text = meCardUnescape(field.value).trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { continue }
+            switch field.key {
+            case "N":
+                let parts = meCardSplit(field.value, on: ",")
+                    .map { meCardUnescape($0).trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                if parts.count >= 2 {
+                    family = parts[0]
+                    given = parts[1...].joined(separator: " ")
+                } else {
+                    given = text
+                }
+            case "TEL", "TEL-AV":
+                lines.append("TEL:\(escapeVCard(text))")
+                if fallbackName.isEmpty { fallbackName = text }
+            case "EMAIL":
+                lines.append("EMAIL:\(escapeVCard(text))")
+                if fallbackName.isEmpty { fallbackName = text }
+            case "ORG":
+                lines.append("ORG:\(escapeVCard(text))")
+                fallbackName = text
+            case "URL":
+                lines.append("URL:\(escapeVCard(text))")
+            case "ADR":
+                lines.append("ADR:;;\(escapeVCard(text));;;;")
+            case "NOTE":
+                lines.append("NOTE:\(escapeVCard(text))")
+            default:
+                break
+            }
+        }
+
+        let name = [given, family].filter { !$0.isEmpty }.joined(separator: " ")
+        guard !name.isEmpty || !lines.isEmpty else { return nil }
+        let header = ["BEGIN:VCARD", "VERSION:3.0",
+                      "N:\(escapeVCard(family));\(escapeVCard(given));;;",
+                      "FN:\(escapeVCard(name.isEmpty ? fallbackName : name))"]
+        return (header + lines + ["END:VCARD"]).joined(separator: "\r\n")
+    }
+
+    /// Drops MECARD backslash escapes, keeping the escaped character.
+    private static func meCardUnescape(_ value: String) -> String {
+        var out = ""
+        var escaping = false
+        for ch in value {
+            if escaping { out.append(ch); escaping = false }
+            else if ch == "\\" { escaping = true }
+            else { out.append(ch) }
+        }
+        return out
+    }
+
+    /// Splits a still-escaped MECARD value on an unescaped separator.
+    private static func meCardSplit(_ value: String, on separator: Character) -> [String] {
+        var parts: [String] = []
+        var current = ""
+        var escaping = false
+        for ch in value {
+            if escaping {
+                current.append(ch); escaping = false
+            } else if ch == "\\" {
+                current.append(ch); escaping = true
+            } else if ch == separator {
+                parts.append(current); current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        parts.append(current)
+        return parts
+    }
+
     // MARK: Simple schemes
 
     static func email(to address: String, subject: String = "", body: String = "") -> String {
